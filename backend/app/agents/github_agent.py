@@ -85,6 +85,96 @@ def find_commit_sha(data):
 
     return None
 
+def extract_file_content(result):
+    """Extract downloaded file content from GitHub MCP response."""
+
+    result = normalize_result(result)
+
+    if isinstance(result, list):
+        for item in result:
+            if isinstance(item, str) and not item.startswith(
+                "successfully downloaded"
+            ):
+                return item
+
+    if isinstance(result, dict):
+        return result.get("content", "")
+
+    if isinstance(result, str):
+        return result
+
+    raise ValueError("Unexpected file content response format.")
+
+async def fetch_repository_files(
+    github_tool,
+    owner,
+    repo,
+    commit_sha,
+):
+    """
+    Recursively fetch all repository files at a specific commit.
+    Returns a flat list of file metadata and content.
+    """
+
+    all_files = []
+
+    async def traverse_directory(directory_path):
+        # 1. Fetch directory contents
+        result = await github_tool.ainvoke({
+            "owner": owner,
+            "repo": repo,
+            "path": directory_path,
+            "sha": commit_sha,
+            "fields": ["name", "type", "path", "size", "sha"],
+        })
+
+        entries = normalize_result(result)
+
+        if not isinstance(entries, list):
+            raise ValueError(
+                f"Unexpected directory response: {directory_path}"
+            )
+
+        # 2. Process every directory entry
+        for entry in entries:
+
+            if not isinstance(entry, dict):
+                continue
+
+            entry_type = entry.get("type")
+            file_path = entry.get("path")
+
+            if not file_path:
+                continue
+
+            # 3. If directory, recursively traverse it
+            if entry_type == "dir":
+                await traverse_directory(file_path)
+
+            # 4. If file, fetch its content
+            elif entry_type == "file":
+
+                file_result = await github_tool.ainvoke({
+                    "owner": owner,
+                    "repo": repo,
+                    "path": file_path,
+                    "sha": commit_sha,
+                })
+
+                content = extract_file_content(file_result)
+
+                all_files.append({
+                    "name": entry.get("name"),
+                    "path": file_path,
+                    "sha": entry.get("sha"),
+                    "size": entry.get("size"),
+                    "content": content,
+                })
+
+    # Start traversal from repository root
+    await traverse_directory("/")
+
+    return all_files
 
 async def github_agent(state: BugSquadState) -> BugSquadState:
     """
@@ -143,6 +233,22 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
 
         commit_sha = find_commit_sha(commits)
 
+        root_result = await tool_map["github_get_file_contents"].ainvoke({
+            "owner": owner,
+            "repo": repo,
+            "path": "/",
+            "sha": commit_sha,
+            "fields": ["name", "type", "path", "size", "sha"],
+        })
+
+        print("\n========== RAW ROOT RESPONSE ==========")
+        print(repr(root_result))
+        print("=======================================\n")
+
+        print("\n========== NORMALIZED ROOT RESPONSE ==========")
+        print(repr(normalize_result(root_result)))
+        print("==============================================\n")
+
         if not commit_sha:
             raise RuntimeError(
                 "Could not find the latest commit SHA in GitHub response."
@@ -159,14 +265,19 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
         commit_details = normalize_result(commit_details)
 
         # 6. Fetch root directory contents
-        files = await tool_map["github_get_file_contents"].ainvoke({
-            "owner": owner,
-            "repo": repo,
-            "path": "/",
-            "fields": ["name", "type", "path", "size", "sha"],
-        })
+        # 6. Recursively fetch all repository files
+        files = await fetch_repository_files(
+            github_tool=tool_map["github_get_file_contents"],
+            owner=owner,
+            repo=repo,
+            commit_sha=commit_sha,
+        )
 
-        files = normalize_result(files)
+        print(f"\nTotal files fetched: {len(files)}")
+
+        for file in files:
+            print(f"Fetched: {file['path']}")
+            
 
         # 7. Update shared graph state
         return {
