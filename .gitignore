@@ -7,3 +7,6 @@ data/
 .dist/
 .history/
 .github/
+.pytest_cache/
+backend/__pycache__/
+
