@@ -1,10 +1,79 @@
 
 import json
+from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
 from app.core.github_tools import get_github_tools
 from app.graph.state import BugSquadState
 
+EXCLUDED_DIRECTORIES = {
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".next",
+    "dist",
+    "build",
+    "target",
+}
+
+EXCLUDED_EXTENSIONS = {
+    ".pyc",
+    ".pyo",
+    ".class",
+    ".jar",
+    ".exe",
+    ".dll",
+    ".so",
+    ".o",
+    ".a",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".ico",
+    ".mp4",
+    ".mp3",
+    ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".sqlite",
+    ".db",
+}
+
+LANGUAGE_MAP = {
+    ".py": "Python",
+    ".java": "Java",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".cpp": "C++",
+    ".c": "C",
+    ".h": "C/C++",
+    ".hpp": "C++",
+    ".cs": "C#",
+    ".go": "Go",
+    ".rs": "Rust",
+    ".php": "PHP",
+    ".rb": "Ruby",
+    ".swift": "Swift",
+    ".kt": "Kotlin",
+    ".html": "HTML",
+    ".css": "CSS",
+    ".sql": "SQL",
+    ".sh": "Shell",
+    ".json": "JSON",
+    ".yaml": "YAML",
+    ".yml": "YAML",
+    ".xml": "XML",
+    ".md": "Markdown",
+    ".txt": "Text",
+}
 
 def parse_github_url(repo_url: str) -> tuple[str, str]:
     """Extract owner and repository name from a GitHub URL."""
@@ -85,6 +154,38 @@ def find_commit_sha(data):
 
     return None
 
+
+def should_skip_directory(directory_path: str) -> bool:
+    """Check whether a directory should be excluded."""
+
+    directory_names = directory_path.replace("\\", "/").split("/")
+
+    return any(
+        name in EXCLUDED_DIRECTORIES
+        for name in directory_names
+    )
+
+
+def should_skip_file(file_path: str) -> bool:
+    """Check whether a file should be excluded."""
+
+    from pathlib import PurePosixPath
+
+    extension = PurePosixPath(file_path).suffix.lower()
+
+    return extension in EXCLUDED_EXTENSIONS
+
+def detect_language(file_path: str) -> str:
+    """Identify language based on file extension."""
+
+    extension = PurePosixPath(file_path).suffix.lower()
+
+    if not extension:
+        return "Unknown"
+
+    return LANGUAGE_MAP.get(extension, "Unknown")
+
+
 def extract_file_content(result):
     """Extract downloaded file content from GitHub MCP response."""
 
@@ -149,10 +250,19 @@ async def fetch_repository_files(
 
             # 3. If directory, recursively traverse it
             if entry_type == "dir":
+
+                if should_skip_directory(file_path):
+                    print(f"Skipped directory: {file_path}")
+                    continue
+
                 await traverse_directory(file_path)
 
-            # 4. If file, fetch its content
+
             elif entry_type == "file":
+
+                if should_skip_file(file_path):
+                    print(f"Skipped file: {file_path}")
+                    continue
 
                 file_result = await github_tool.ainvoke({
                     "owner": owner,
@@ -175,6 +285,27 @@ async def fetch_repository_files(
     await traverse_directory("/")
 
     return all_files
+
+def prepare_repository_files(files: list) -> list:
+    """Add analysis-friendly metadata to repository files."""
+
+    prepared_files = []
+
+    for file in files:
+
+        file_path = file["path"]
+
+        prepared_files.append({
+            "name": file["name"],
+            "path": file_path,
+            "sha": file["sha"],
+            "size": file["size"],
+            "extension": PurePosixPath(file_path).suffix.lower(),
+            "language": detect_language(file_path),
+            "content": file["content"],
+        })
+
+    return prepared_files
 
 async def github_agent(state: BugSquadState) -> BugSquadState:
     """
@@ -233,6 +364,13 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
 
         commit_sha = find_commit_sha(commits)
 
+
+        if not commit_sha:
+            raise RuntimeError(
+                "Could not find the latest commit SHA in GitHub response."
+            )
+
+        
         root_result = await tool_map["github_get_file_contents"].ainvoke({
             "owner": owner,
             "repo": repo,
@@ -264,7 +402,6 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
 
         commit_details = normalize_result(commit_details)
 
-        # 6. Fetch root directory contents
         # 6. Recursively fetch all repository files
         files = await fetch_repository_files(
             github_tool=tool_map["github_get_file_contents"],
@@ -278,8 +415,19 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
         for file in files:
             print(f"Fetched: {file['path']}")
             
+        # 7. Prepare files for downstream analysis
+        prepared_files = prepare_repository_files(files)
 
-        # 7. Update shared graph state
+        print(f"\nTotal raw files fetched: {len(files)}")
+        print(f"Total prepared files: {len(prepared_files)}")
+
+        for file in prepared_files:
+            print(
+                f"Prepared: {file['path']} | "
+                f"Language: {file['language']} | "
+                f"Size: {file['size']}"
+            )
+
         return {
             **state,
             "owner": owner,
@@ -289,6 +437,7 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
             "commit_sha": commit_sha,
             "commit_details": commit_details,
             "files": files,
+            "prepared_files": prepared_files,
             "indexing_status": "github_data_fetched",
             "errors": errors,
         }

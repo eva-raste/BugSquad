@@ -13,6 +13,7 @@ class BugSquadState(TypedDict, total=False):
     commit_details: Any
 
     files: list[Any]
+    prepared_files: list[dict]
     ast_records: list[dict]
 
     indexing_status: str
