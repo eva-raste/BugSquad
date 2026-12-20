@@ -29,6 +29,7 @@ class PythonASTParser:
                 },
             }
 
+        # Keep extraction state local to this parsing operation.
         self.imports = []
         self.classes = []
         self.functions = []
@@ -78,6 +79,8 @@ class PythonASTParser:
                         "line": node.lineno,
                     })
 
+        self.imports.sort(key=lambda item: item["line"])
+
     # --------------------------------------------------
     # 2. FUNCTION CALL EXTRACTION
     # --------------------------------------------------
@@ -85,10 +88,12 @@ class PythonASTParser:
     def _extract_calls(self, node: ast.AST) -> list:
         """
         Extract calls belonging directly to this function.
+
         Do not include calls inside nested functions or classes.
         """
 
         calls = []
+        self_outer = self
 
         class CallVisitor(ast.NodeVisitor):
 
@@ -110,8 +115,6 @@ class PythonASTParser:
 
             def visit_ClassDef(self, child):
                 return
-
-        self_outer = self
 
         CallVisitor().visit(node)
 
@@ -196,67 +199,102 @@ class PythonASTParser:
                 node,
                 (ast.FunctionDef, ast.AsyncFunctionDef)
             ):
+
                 self.functions.append(
                     self._extract_function_metadata(node)
                 )
 
-    def _is_class_method(
-        self,
-        node: ast.AST,
-        tree: ast.AST
-    ) -> bool:
+    # --------------------------------------------------
+    # 5. PARAMETER EXTRACTION
+    # --------------------------------------------------
+
+    def _extract_parameters(self, node) -> dict:
         """
-        Check whether a function belongs to a class.
+        Extract all Python function parameter categories.
         """
 
-        for parent in ast.walk(tree):
+        return {
+            "positional_only": [
+                arg.arg for arg in node.args.posonlyargs
+            ],
 
-            if isinstance(parent, ast.ClassDef):
-                if node in parent.body:
-                    return True
+            "positional_or_keyword": [
+                arg.arg for arg in node.args.args
+            ],
 
-        return False
+            "var_positional": (
+                node.args.vararg.arg
+                if node.args.vararg else None
+            ),
 
-    def _extract_function_metadata(
-        self,
-        node: ast.FunctionDef | ast.AsyncFunctionDef
-    ) -> dict:
+            "keyword_only": [
+                arg.arg for arg in node.args.kwonlyargs
+            ],
 
-        nested_functions = []
+            "var_keyword": (
+                node.args.kwarg.arg
+                if node.args.kwarg else None
+            ),
+        }
 
-        for child in ast.walk(node):
+    # --------------------------------------------------
+    # 6. NESTED FUNCTION EXTRACTION
+    # --------------------------------------------------
 
-            if child is node:
-                continue
+    def _extract_nested_functions(self, parent_node):
+        """
+        Extract nested functions recursively.
+
+        Preserves parent-child hierarchy.
+        """
+
+        nested = []
+
+        for child in parent_node.body:
 
             if isinstance(
                 child,
                 (ast.FunctionDef, ast.AsyncFunctionDef)
             ):
 
-                nested_functions.append({
-                    "name": child.name,
-                    "start_line": child.lineno,
-                    "end_line": child.end_lineno,
-                })
+                nested.append(
+                    self._extract_function_metadata(child)
+                )
+
+        return nested
+
+    # --------------------------------------------------
+    # 7. FUNCTION METADATA
+    # --------------------------------------------------
+
+    def _extract_function_metadata(
+        self,
+        node: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> dict:
+        """
+        Extract complete metadata for a function or method.
+        """
 
         return {
             "name": node.name,
+
             "type": (
                 "async_function"
                 if isinstance(node, ast.AsyncFunctionDef)
                 else "function"
             ),
+
             "start_line": node.lineno,
             "end_line": node.end_lineno,
-            "parameters": [
-                argument.arg
-                for argument in node.args.args
-            ],
+
+            "parameters": self._extract_parameters(node),
+
             "decorators": [
                 self._get_call_name(decorator)
                 for decorator in node.decorator_list
             ],
+
             "calls": self._extract_calls(node),
-            "nested_functions": nested_functions,
+
+            "nested_functions": self._extract_nested_functions(node),
         }
