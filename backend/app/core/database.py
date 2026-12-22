@@ -4,10 +4,10 @@ from pathlib import Path
 
 
 # Project root: D:\projects\BugSquad
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 # Database location
-DATA_DIR = PROJECT_ROOT / "data"
+DATA_DIR = PROJECT_ROOT / "backend" / "data"
 DB_PATH = DATA_DIR / "bugsquad.db"
 
 
