@@ -1,7 +1,7 @@
 
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from app.core.config import (
+from backend.app.core.config import (
     GITHUB_MCP_IMAGE,
     get_github_token,
 )

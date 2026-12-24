@@ -2,10 +2,11 @@
 import json
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
+from backend.app.services.ast_processor import ASTProcessor
+from backend.app.services.repository_storage import save_repository
 
-from app.core.github_tools import get_github_tools
-from app.graph.state import BugSquadState
-
+from backend.app.core.github_tools import get_github_tools
+from backend.app.graph.state import BugSquadState
 EXCLUDED_DIRECTORIES = {
     ".git",
     "node_modules",
@@ -427,6 +428,35 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
                 f"Language: {file['language']} | "
                 f"Size: {file['size']}"
             )
+        # 8. Save repository metadata
+        repository_id = save_repository(
+            owner=owner,
+            name=repo,
+            url=state["repo_url"],
+        )
+
+        # 9. Process Python files using AST Processor
+        ast_processor = ASTProcessor()
+
+        ast_results = []
+
+        for file in prepared_files:
+
+            if file["language"] != "Python":
+                continue
+
+            result = ast_processor.process_file(
+                repository_id=repository_id,
+                commit_sha=commit_sha,
+                file_path=file["path"],
+                blob_sha=file["sha"],
+                language=file["language"],
+                source_code=file["content"],
+            )
+
+            ast_results.append(result)
+
+        print(f"\nTotal Python files processed: {len(ast_results)}")
 
         return {
             **state,
@@ -440,6 +470,7 @@ async def github_agent(state: BugSquadState) -> BugSquadState:
             "prepared_files": prepared_files,
             "indexing_status": "github_data_fetched",
             "errors": errors,
+            "ast_records": ast_results,
         }
 
     except Exception as error:
